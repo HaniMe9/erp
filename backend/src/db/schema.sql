@@ -1,0 +1,703 @@
+-- ERP MVP schema (Auth + RBAC only for now)
+-- Run this against your MySQL database once.
+
+CREATE TABLE IF NOT EXISTS companies (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  name VARCHAR(200) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS roles (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  code VARCHAR(50) NOT NULL UNIQUE,
+  name VARCHAR(100) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS users (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  email VARCHAR(191) NOT NULL,
+  full_name VARCHAR(200) NOT NULL,
+  password_hash VARCHAR(255) NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_email (company_id, email),
+  CONSTRAINT fk_users_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS user_roles (
+  user_id BIGINT UNSIGNED NOT NULL,
+  role_id BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, role_id),
+  CONSTRAINT fk_user_roles_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_user_roles_role FOREIGN KEY (role_id) REFERENCES roles(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS company_settings (
+  company_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  currency_code CHAR(3) NOT NULL DEFAULT 'USD',
+  timezone VARCHAR(80) NOT NULL DEFAULT 'UTC',
+  locale VARCHAR(20) NOT NULL DEFAULT 'en-US',
+  fiscal_year_start_month TINYINT UNSIGNED NOT NULL DEFAULT 1,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_company_settings_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Seed roles
+INSERT INTO roles (code, name)
+SELECT * FROM (
+  SELECT 'ADMIN' AS code, 'Administrator' AS name
+  UNION ALL SELECT 'FINANCE', 'Finance Manager'
+  UNION ALL SELECT 'HR', 'HR Manager'
+  UNION ALL SELECT 'SALES', 'Sales Manager'
+  UNION ALL SELECT 'INVENTORY', 'Inventory Manager'
+  UNION ALL SELECT 'EMPLOYEE', 'Employee'
+) r
+WHERE NOT EXISTS (
+  SELECT 1 FROM roles WHERE roles.code = r.code
+);
+
+-- Finance tables (Chart of Accounts + Journal Entries)
+
+CREATE TABLE IF NOT EXISTS chart_of_accounts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  code VARCHAR(30) NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  type VARCHAR(30) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_account_code (company_id, code),
+  CONSTRAINT fk_coa_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Account types expected: ASSET, LIABILITY, EQUITY, REVENUE, EXPENSE
+
+CREATE TABLE IF NOT EXISTS journal_entries (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  date DATE NOT NULL,
+  reference VARCHAR(100) NULL,
+  memo TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_journal_entries_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS journal_lines (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  journal_entry_id BIGINT UNSIGNED NOT NULL,
+  account_id BIGINT UNSIGNED NOT NULL,
+  debit DECIMAL(18,2) NOT NULL DEFAULT 0,
+  credit DECIMAL(18,2) NOT NULL DEFAULT 0,
+  CONSTRAINT fk_journal_lines_entry FOREIGN KEY (journal_entry_id) REFERENCES journal_entries(id) ON DELETE CASCADE,
+  CONSTRAINT fk_journal_lines_account FOREIGN KEY (account_id) REFERENCES chart_of_accounts(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Inventory tables
+
+CREATE TABLE IF NOT EXISTS uoms (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  code VARCHAR(20) NOT NULL UNIQUE,
+  description VARCHAR(100) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS items (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  sku VARCHAR(60) NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  category VARCHAR(100) NULL,
+  uom_id BIGINT UNSIGNED NOT NULL,
+  cost_method VARCHAR(30) NOT NULL DEFAULT 'STANDARD',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_sku (company_id, sku),
+  CONSTRAINT fk_items_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_items_uom FOREIGN KEY (uom_id) REFERENCES uoms(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS warehouses (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  location VARCHAR(200) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_warehouse_name (company_id, name),
+  CONSTRAINT fk_warehouses_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS inventory_movements (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  item_id BIGINT UNSIGNED NOT NULL,
+  warehouse_id BIGINT UNSIGNED NOT NULL,
+  movement_type VARCHAR(30) NOT NULL, -- RECEIPT, ISSUE, TRANSFER_OUT, TRANSFER_IN
+  qty DECIMAL(18,3) NOT NULL,
+  reference_type VARCHAR(50) NULL,
+  reference_id BIGINT UNSIGNED NULL,
+  movement_date DATE NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_inv_mov_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_inv_mov_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_inv_mov_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouses(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Sales tables (Leads + Orders)
+
+CREATE TABLE IF NOT EXISTS leads (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  email VARCHAR(191) NULL,
+  phone VARCHAR(50) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'NEW', -- NEW, QUALIFIED, CONVERTED, LOST
+  source VARCHAR(50) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_leads_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS customers (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  email VARCHAR(191) NULL,
+  phone VARCHAR(50) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_customers_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS sales_orders (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  customer_id BIGINT UNSIGNED NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'DRAFT', -- DRAFT, CONFIRMED, FULFILLED, INVOICED
+  total_amount DECIMAL(18,2) NOT NULL DEFAULT 0,
+  order_date DATE NOT NULL,
+  memo TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_sales_orders_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_sales_orders_customer FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS sales_order_lines (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  order_id BIGINT UNSIGNED NOT NULL,
+  item_id BIGINT UNSIGNED NOT NULL,
+  qty DECIMAL(18,3) NOT NULL,
+  price DECIMAL(18,2) NOT NULL,
+  line_total DECIMAL(18,2) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_sales_order_lines_order FOREIGN KEY (order_id) REFERENCES sales_orders(id) ON DELETE CASCADE,
+  CONSTRAINT fk_sales_order_lines_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Procurement tables (Suppliers + Purchase Orders)
+
+CREATE TABLE IF NOT EXISTS suppliers (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  email VARCHAR(191) NULL,
+  phone VARCHAR(50) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_supplier_name (company_id, name),
+  CONSTRAINT fk_suppliers_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  supplier_id BIGINT UNSIGNED NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'DRAFT', -- DRAFT, SENT, RECEIVED, INVOICED
+  total_amount DECIMAL(18,2) NOT NULL DEFAULT 0,
+  order_date DATE NOT NULL,
+  memo TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_purchase_orders_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_purchase_orders_supplier FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  order_id BIGINT UNSIGNED NOT NULL,
+  item_id BIGINT UNSIGNED NOT NULL,
+  qty DECIMAL(18,3) NOT NULL,
+  unit_price DECIMAL(18,2) NOT NULL,
+  line_total DECIMAL(18,2) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_po_lines_order FOREIGN KEY (order_id) REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  CONSTRAINT fk_po_lines_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Manufacturing tables (BOMs + Work Orders)
+
+CREATE TABLE IF NOT EXISTS boms (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  finished_item_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_finished_item (company_id, finished_item_id),
+  CONSTRAINT fk_boms_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_boms_finished_item FOREIGN KEY (finished_item_id) REFERENCES items(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS bom_lines (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  bom_id BIGINT UNSIGNED NOT NULL,
+  component_item_id BIGINT UNSIGNED NOT NULL,
+  qty_per DECIMAL(18,3) NOT NULL,
+  sort_order INT NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_bom_lines_bom FOREIGN KEY (bom_id) REFERENCES boms(id) ON DELETE CASCADE,
+  CONSTRAINT fk_bom_lines_component_item FOREIGN KEY (component_item_id) REFERENCES items(id) ON DELETE RESTRICT,
+  UNIQUE KEY uniq_bom_component (bom_id, component_item_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS work_orders (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  finished_item_id BIGINT UNSIGNED NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'PLANNED', -- PLANNED, IN_PROGRESS, COMPLETED
+  qty_planned DECIMAL(18,3) NOT NULL,
+  qty_completed DECIMAL(18,3) NULL,
+  order_date DATE NOT NULL,
+  memo TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_work_orders_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_work_orders_finished_item FOREIGN KEY (finished_item_id) REFERENCES items(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Projects tables (Projects, Tasks, Time Entries)
+
+CREATE TABLE IF NOT EXISTS projects (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  code VARCHAR(50) NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
+  start_date DATE NULL,
+  end_date DATE NULL,
+  memo TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_project_code (company_id, code),
+  CONSTRAINT fk_projects_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS project_tasks (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  project_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(200) NOT NULL,
+  description TEXT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'TODO',
+  assigned_employee_id BIGINT UNSIGNED NULL,
+  due_date DATE NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_project_tasks_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_project_tasks_project FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS time_entries (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  task_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NULL,
+  work_date DATE NOT NULL,
+  hours DECIMAL(6,2) NOT NULL,
+  notes VARCHAR(255) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_time_entries_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_time_entries_task FOREIGN KEY (task_id) REFERENCES project_tasks(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- SCM tables (Reorder Rules + Shipments)
+
+CREATE TABLE IF NOT EXISTS reorder_rules (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  item_id BIGINT UNSIGNED NOT NULL,
+  warehouse_id BIGINT UNSIGNED NOT NULL,
+  reorder_level_qty DECIMAL(18,3) NOT NULL,
+  reorder_target_qty DECIMAL(18,3) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_rule (company_id, item_id, warehouse_id),
+  CONSTRAINT fk_reorder_rules_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_reorder_rules_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE RESTRICT,
+  CONSTRAINT fk_reorder_rules_warehouse FOREIGN KEY (warehouse_id) REFERENCES warehouses(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS shipments (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  shipment_type VARCHAR(30) NOT NULL DEFAULT 'INBOUND', -- INBOUND, OUTBOUND
+  status VARCHAR(30) NOT NULL DEFAULT 'PLANNED',
+  reference_type VARCHAR(50) NULL,
+  reference_id BIGINT UNSIGNED NULL,
+  from_warehouse_id BIGINT UNSIGNED NULL,
+  to_warehouse_id BIGINT UNSIGNED NULL,
+  shipment_date DATE NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_shipments_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_shipments_from_warehouse FOREIGN KEY (from_warehouse_id) REFERENCES warehouses(id) ON DELETE SET NULL,
+  CONSTRAINT fk_shipments_to_warehouse FOREIGN KEY (to_warehouse_id) REFERENCES warehouses(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- Asset Management tables
+
+CREATE TABLE IF NOT EXISTS assets (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  asset_code VARCHAR(60) NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  category VARCHAR(100) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE',
+  acquisition_date DATE NULL,
+  cost_value DECIMAL(18,2) NOT NULL,
+  salvage_value DECIMAL(18,2) NOT NULL DEFAULT 0,
+  useful_life_months INT NOT NULL,
+  depreciation_start_date DATE NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_asset_code (company_id, asset_code),
+  CONSTRAINT fk_assets_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS asset_depreciation_entries (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  asset_id BIGINT UNSIGNED NOT NULL,
+  period_start_date DATE NOT NULL,
+  period_end_date DATE NOT NULL,
+  depreciation_amount DECIMAL(18,2) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_asset_period (asset_id, period_start_date),
+  CONSTRAINT fk_asset_depr_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_asset_depr_asset FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS asset_maintenance_schedules (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  asset_id BIGINT UNSIGNED NOT NULL,
+  scheduled_date DATE NOT NULL,
+  notes VARCHAR(255) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'PLANNED',
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_asset_maint_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_asset_maint_asset FOREIGN KEY (asset_id) REFERENCES assets(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- DMS tables (Documents + Versions)
+
+CREATE TABLE IF NOT EXISTS documents (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  entity_type VARCHAR(50) NOT NULL,
+  entity_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(200) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_documents_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS document_versions (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  document_id BIGINT UNSIGNED NOT NULL,
+  version_no INT NOT NULL,
+  file_url VARCHAR(500) NOT NULL,
+  file_name VARCHAR(200) NULL,
+  mime_type VARCHAR(100) NULL,
+  comment VARCHAR(255) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_document_version (document_id, version_no),
+  CONSTRAINT fk_doc_versions_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_doc_versions_document FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Workflow & Audit tables (Approvals + Audit Log)
+
+CREATE TABLE IF NOT EXISTS approvals (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  entity_type VARCHAR(50) NOT NULL,
+  entity_id BIGINT UNSIGNED NOT NULL,
+  action VARCHAR(50) NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'PENDING', -- PENDING, APPROVED, REJECTED
+  requested_by_user_id BIGINT UNSIGNED NULL,
+  decided_by_user_id BIGINT UNSIGNED NULL,
+  note VARCHAR(255) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  decided_at TIMESTAMP NULL,
+  CONSTRAINT fk_approvals_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_approvals_requested_by FOREIGN KEY (requested_by_user_id) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_approvals_decided_by FOREIGN KEY (decided_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
+  action VARCHAR(200) NOT NULL,
+  request_method VARCHAR(10) NOT NULL,
+  request_path VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_audit_logs_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_audit_logs_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- HRM tables
+
+CREATE TABLE IF NOT EXISTS departments (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_department_name (company_id, name),
+  CONSTRAINT fk_departments_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS employees (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NULL,
+  employee_code VARCHAR(50) NOT NULL,
+  full_name VARCHAR(200) NOT NULL,
+  email VARCHAR(191) NULL,
+  phone VARCHAR(50) NULL,
+  department_id BIGINT UNSIGNED NULL,
+  job_title VARCHAR(100) NULL,
+  hire_date DATE NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'ACTIVE', -- ACTIVE, INACTIVE
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_employee_code (company_id, employee_code),
+  CONSTRAINT fk_employees_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_employees_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL,
+  CONSTRAINT fk_employees_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+-- Employee master/profile fields (kept in separate table for safe schema upgrades)
+CREATE TABLE IF NOT EXISTS employee_profiles (
+  employee_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  tin VARCHAR(60) NULL, -- Tax Identification Number (ERCA)
+  pension_id VARCHAR(60) NULL, -- POESSA registration number
+  residency_status VARCHAR(30) NULL, -- RESIDENT, NON_RESIDENT
+  contract_type VARCHAR(30) NULL, -- DEFINITE, INDEFINITE, CASUAL
+  bank_name VARCHAR(120) NULL,
+  bank_account_number VARCHAR(80) NULL,
+  emergency_contact_name VARCHAR(200) NULL,
+  emergency_contact_phone VARCHAR(50) NULL,
+  address VARCHAR(255) NULL,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_employee_profiles_company (company_id),
+  CONSTRAINT fk_employee_profiles_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_employee_profiles_employee FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Payroll defaults per employee (base + typical allowances)
+CREATE TABLE IF NOT EXISTS employee_payroll_profiles (
+  employee_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  base_salary DECIMAL(18,2) NOT NULL DEFAULT 0,
+  taxable_allowances DECIMAL(18,2) NOT NULL DEFAULT 0,
+  non_taxable_allowances DECIMAL(18,2) NOT NULL DEFAULT 0,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_employee_payroll_profiles_company (company_id),
+  CONSTRAINT fk_employee_payroll_profiles_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_employee_payroll_profiles_employee FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS attendance_logs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  work_date DATE NOT NULL,
+  check_in_time TIME NULL,
+  check_out_time TIME NULL,
+  notes VARCHAR(255) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_company_employee_work_date (company_id, employee_id, work_date),
+  CONSTRAINT fk_attendance_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_attendance_employee FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS leave_requests (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  leave_type VARCHAR(50) NOT NULL, -- ANNUAL, SICK, UNPAID, OTHER
+  start_date DATE NOT NULL,
+  end_date DATE NOT NULL,
+  reason VARCHAR(255) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'PENDING', -- PENDING, APPROVED, REJECTED
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_leave_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_leave_employee FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Payroll tables (Finance)
+-- Ethiopia (FDRE) payroll runs + per-employee results + optional journal posting
+-- Placed here so the employees table exists for FK constraints.
+
+CREATE TABLE IF NOT EXISTS payroll_runs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  period_year SMALLINT UNSIGNED NOT NULL,
+  period_month TINYINT UNSIGNED NOT NULL,
+  run_date DATE NOT NULL,
+  notes TEXT NULL,
+  journal_entry_id BIGINT UNSIGNED NULL,
+  salary_expense_account_id BIGINT UNSIGNED NULL,
+  accrued_wages_account_id BIGINT UNSIGNED NULL,
+  income_tax_payable_account_id BIGINT UNSIGNED NULL,
+  pension_payable_account_id BIGINT UNSIGNED NULL,
+  created_by_user_id BIGINT UNSIGNED NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_payroll_runs_company_period (company_id, period_year, period_month),
+  CONSTRAINT fk_payroll_runs_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_payroll_runs_journal_entry FOREIGN KEY (journal_entry_id) REFERENCES journal_entries(id) ON DELETE SET NULL,
+  CONSTRAINT fk_payroll_runs_salary_expense FOREIGN KEY (salary_expense_account_id) REFERENCES chart_of_accounts(id) ON DELETE SET NULL,
+  CONSTRAINT fk_payroll_runs_accrued_wages FOREIGN KEY (accrued_wages_account_id) REFERENCES chart_of_accounts(id) ON DELETE SET NULL,
+  CONSTRAINT fk_payroll_runs_tax_payable FOREIGN KEY (income_tax_payable_account_id) REFERENCES chart_of_accounts(id) ON DELETE SET NULL,
+  CONSTRAINT fk_payroll_runs_pension_payable FOREIGN KEY (pension_payable_account_id) REFERENCES chart_of_accounts(id) ON DELETE SET NULL,
+  CONSTRAINT fk_payroll_runs_created_by FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS payroll_run_lines (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  payroll_run_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  base_salary DECIMAL(18,2) NOT NULL DEFAULT 0,
+  taxable_allowances DECIMAL(18,2) NOT NULL DEFAULT 0,
+  non_taxable_allowances DECIMAL(18,2) NOT NULL DEFAULT 0,
+  overtime DECIMAL(18,2) NOT NULL DEFAULT 0,
+  bonus DECIMAL(18,2) NOT NULL DEFAULT 0,
+  total_gross DECIMAL(18,2) NOT NULL DEFAULT 0,
+  pension_ee DECIMAL(18,2) NOT NULL DEFAULT 0,
+  pension_er DECIMAL(18,2) NOT NULL DEFAULT 0,
+  taxable_income DECIMAL(18,2) NOT NULL DEFAULT 0,
+  pit DECIMAL(18,2) NOT NULL DEFAULT 0,
+  net_pay DECIMAL(18,2) NOT NULL DEFAULT 0,
+  bank_transfer_required TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_payroll_run_employee (payroll_run_id, employee_id),
+  CONSTRAINT fk_payroll_lines_run FOREIGN KEY (payroll_run_id) REFERENCES payroll_runs(id) ON DELETE CASCADE,
+  CONSTRAINT fk_payroll_lines_employee FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+-- Recruitment tables
+CREATE TABLE IF NOT EXISTS job_posts (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(200) NOT NULL,
+  department_id BIGINT UNSIGNED NULL,
+  employment_type VARCHAR(50) NULL, -- FULL_TIME, PART_TIME, CONTRACT
+  location VARCHAR(120) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'OPEN', -- OPEN, CLOSED
+  description TEXT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_job_posts_company_status (company_id, status),
+  CONSTRAINT fk_job_posts_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_job_posts_department FOREIGN KEY (department_id) REFERENCES departments(id) ON DELETE SET NULL
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS applicants (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  job_post_id BIGINT UNSIGNED NOT NULL,
+  full_name VARCHAR(200) NOT NULL,
+  email VARCHAR(191) NULL,
+  phone VARCHAR(50) NULL,
+  cv_url VARCHAR(500) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'APPLIED', -- APPLIED, SHORTLISTED, INTERVIEW, OFFERED, HIRED, REJECTED
+  notes VARCHAR(500) NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_applicants_company_job (company_id, job_post_id),
+  CONSTRAINT fk_applicants_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_applicants_job FOREIGN KEY (job_post_id) REFERENCES job_posts(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Performance tables
+CREATE TABLE IF NOT EXISTS performance_cycles (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  name VARCHAR(200) NOT NULL,
+  start_date DATE NOT NULL,
+  end_date DATE NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'OPEN', -- OPEN, CLOSED
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_perf_cycles_company (company_id),
+  CONSTRAINT fk_perf_cycles_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS performance_reviews (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  cycle_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  score DECIMAL(5,2) NULL,
+  summary VARCHAR(500) NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'DRAFT', -- DRAFT, SUBMITTED, APPROVED
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_perf_review (cycle_id, employee_id),
+  CONSTRAINT fk_perf_reviews_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_perf_reviews_cycle FOREIGN KEY (cycle_id) REFERENCES performance_cycles(id) ON DELETE CASCADE,
+  CONSTRAINT fk_perf_reviews_employee FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+-- Training tables
+CREATE TABLE IF NOT EXISTS training_programs (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  title VARCHAR(200) NOT NULL,
+  provider VARCHAR(200) NULL,
+  start_date DATE NULL,
+  end_date DATE NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'PLANNED', -- PLANNED, ACTIVE, COMPLETED, CANCELLED
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_training_company (company_id),
+  CONSTRAINT fk_training_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS training_enrollments (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  company_id BIGINT UNSIGNED NOT NULL,
+  program_id BIGINT UNSIGNED NOT NULL,
+  employee_id BIGINT UNSIGNED NOT NULL,
+  status VARCHAR(30) NOT NULL DEFAULT 'ENROLLED', -- ENROLLED, COMPLETED, DROPPED
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uniq_training_enrollment (program_id, employee_id),
+  CONSTRAINT fk_training_enroll_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+  CONSTRAINT fk_training_enroll_program FOREIGN KEY (program_id) REFERENCES training_programs(id) ON DELETE CASCADE,
+  CONSTRAINT fk_training_enroll_employee FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+

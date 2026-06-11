@@ -1,0 +1,37 @@
+"use strict";
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.registerRoutes = void 0;
+const auth_routes_1 = require("./modules/auth/auth.routes");
+const finance_routes_1 = require("./modules/finance/finance.routes");
+const inventory_routes_1 = require("./modules/inventory/inventory.routes");
+const sales_routes_1 = require("./modules/sales/sales.routes");
+const hrm_routes_1 = require("./modules/hrm/hrm.routes");
+const procurement_routes_1 = require("./modules/procurement/procurement.routes");
+const manufacturing_routes_1 = require("./modules/manufacturing/manufacturing.routes");
+const projects_routes_1 = require("./modules/projects/projects.routes");
+const scm_routes_1 = require("./modules/scm/scm.routes");
+const assets_routes_1 = require("./modules/assets/assets.routes");
+const dms_routes_1 = require("./modules/dms/dms.routes");
+const workflow_routes_1 = require("./modules/workflow/workflow.routes");
+const bi_routes_1 = require("./modules/bi/bi.routes");
+const audit_routes_1 = require("./modules/audit/audit.routes");
+const company_routes_1 = require("./modules/company/company.routes");
+const registerRoutes = (app) => {
+    app.use("/api/v1/auth", auth_routes_1.authRouter);
+    app.use("/api/v1/finance", finance_routes_1.financeRouter);
+    app.use("/api/v1/inventory", inventory_routes_1.inventoryRouter);
+    app.use("/api/v1/sales", sales_routes_1.salesRouter);
+    app.use("/api/v1/hrm", hrm_routes_1.hrmRouter);
+    app.use("/api/v1/procurement", procurement_routes_1.procurementRouter);
+    app.use("/api/v1/manufacturing", manufacturing_routes_1.manufacturingRouter);
+    app.use("/api/v1/projects", projects_routes_1.projectsRouter);
+    app.use("/api/v1/scm", scm_routes_1.scmRouter);
+    app.use("/api/v1/assets", assets_routes_1.assetsRouter);
+    app.use("/api/v1/dms", dms_routes_1.dmsRouter);
+    app.use("/api/v1/workflow", workflow_routes_1.workflowRouter);
+    app.use("/api/v1/bi", bi_routes_1.biRouter);
+    app.use("/api/v1/admin", audit_routes_1.auditRouter);
+    app.use("/api/v1/company", company_routes_1.companyRouter);
+};
+exports.registerRoutes = registerRoutes;
+//# sourceMappingURL=routes.js.map
