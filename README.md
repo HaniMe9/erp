@@ -1,3 +1,5 @@
+<img width="1908" height="1071" alt="ERP" src="https://github.com/user-attachments/assets/aeb9d805-3a1b-4d87-8708-748259bebc09" />
+
 # ERP System (MVP)
 
 A full-stack modular ERP prototype for small companies, built with:
